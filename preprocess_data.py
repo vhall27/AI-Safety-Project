@@ -2,6 +2,9 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
+COLUMNS = ["radius1","texture1","perimeter1","area1","smoothness1","compactness1","concavity1","concave_points1","symmetry1","fractal_dimension1",
+           "radius2","texture2","perimeter2","area2","smoothness2","compactness2","concavity2","concave_points2","symmetry2","fractal_dimension2",
+           "radius3","texture3","perimeter3","area3","smoothness3","compactness3","concavity3","concave_points3","symmetry3","fractal_dimension3"]
 
 df = pd.read_csv("data/wdbc.data")
 
@@ -43,8 +46,9 @@ X_train_scaled = scaler.fit_transform(X_train)
 X_val_scaled = scaler.transform(X_val)
 X_test_scaled = scaler.transform(X_test)
 
+# check whether the percent of malignant samples is similar across each set
 print("Training size:", len(X_train))
 print("Validation size:", len(X_val))
 print("Testing size:", len(X_test))
-
+print("Malignant percent (train, val, test):", round(y_train.mean(), 3), round(y_val.mean(), 3), round(y_test.mean(), 3))
 
