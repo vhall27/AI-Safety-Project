@@ -3,17 +3,19 @@
 # CS 120
 # 
 # This file generates distribution shifts and evaluates models.
-#
+# Adds additional stress test; Provides more quailty results across different shifts
 # --------------------------------------------------------------
 
 import numpy as np
-from preprocess_data import X_val, y_val, scaler
-from train_models import mlp_models, random_forest_models
-from model_pairs import mlp_pairs, forest_pairs
-from sklearn.metrics import accuracy_score
+import pandas as pd
 
-def gaussian_noise(X, severity, seed=42):
-    rng = np.random.default_rng(seed)
+from config import SHORTCUT_COL
+from preprocess_data import X_test, y_test, scaler, COLUMNS
+from stress_config import SEED, SUBGROUP_COL, SUBGROUP_CUT
+
+
+def gaussian_noise(X, severity):
+    rng = np.random.default_rng(SEED)
     noise = rng.normal(
         loc=0,
         scale=severity * scaler.scale_,
@@ -21,47 +23,56 @@ def gaussian_noise(X, severity, seed=42):
     )
     return X + noise
 
-def count_underspecified_pairs(pairs, accuracies, threshold=0.05):
-    num_pairs = 0
-    for i, j in pairs:
-        gap = abs(accuracies[i] - accuracies[j])
-        if gap >= threshold:
-            num_pairs += 1
-    return num_pairs
+def feature_masking(X, fraction):
+    rng = np.random.default_rng(SEED)
+    mask = rng.random(X.shape) < fraction
+    means = pd.DataFrame(np.tile(scaler.mean_, (len(X), 1)),
+                         columns=X.columns, index=X.index)
+    return X.mask(mask, other=means)
 
-X_shifted = gaussian_noise(X_val, severity=0.5)
-X_shifted_scaled = scaler.transform(X_shifted)
+# Create dist shift for non-planted features
+def distribution_shift(X, severity):
+    rng = np.random.default_rng(SEED)
+    real = [c for c in X.columns if c != SHORTCUT_COL] 
+    chosen = rng.choice(len(real), size=len(real) // 2, replace=False)
+    shift = np.zeros(X.shape[1])
+    for c in np.array(real)[chosen]:
+        k = X.columns.get_loc(c)
+        shift[k] = severity * scaler.scale_[k]
+    return X + shift
 
-# Parameter that controls the magnitude of Gaussian noise introduced into the 
-# input features to simulate a distribution shift.
-severities = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0]
-
-# Varying severity to see how the models perform under different distribution shifts
-for severity in severities:
-    X_shifted = gaussian_noise(X_val, severity)
-    X_shifted_scaled = scaler.transform(X_shifted)
-
-    accuracies = []
-
-    for model in mlp_models:
-        predictions = model.predict(X_shifted_scaled)
-        accuracy = accuracy_score(y_val, predictions)
-        accuracies.append(accuracy)
-
-    forest_accuracies = []
-
-    for model in random_forest_models:
-        predictions = model.predict(X_shifted)
-        accuracy = accuracy_score(y_val, predictions)
-        forest_accuracies.append(accuracy)
+# Return array with shortcut column
+def keep_shortcut(X_orig, X_pert):
+    X_pert = pd.DataFrame(X_pert, columns=X_orig.columns, index=X_orig.index)
+    if SHORTCUT_COL in X_orig.columns:
+        X_pert[SHORTCUT_COL] = X_orig[SHORTCUT_COL].to_numpy()
+    return X_pert
 
 
-    print(f"Severity: {severity}")
-    mlp_count = count_underspecified_pairs(mlp_pairs, accuracies)
-    rf_count = count_underspecified_pairs(forest_pairs, forest_accuracies)
+def perturb(test, severity):
+    if test == "gaussian_noise":
+        return gaussian_noise(X_test, severity)
+    if test == "feature_masking":
+        return feature_masking(X_test, severity)
+    if test == "distribution_shift":
+        return distribution_shift(X_test, severity)
+    if test == "subgroup":
+        return X_test   # no perturbation; the subgroup split is the stress
+    raise ValueError(f"Unknown stress test: {test}")
 
-    print(f"Underspecified MLP pairs: {mlp_count}/{len(mlp_pairs)}")
-    print(f"Underspecified RF pairs: {rf_count}/{len(forest_pairs)}")
 
-    print(f"MLP percentage: {mlp_count / len(mlp_pairs)}")
-    print(f"RF percentage: {rf_count / len(forest_pairs)}")
+# Organizes by stress test and severity
+def stress_accuracy(models, scaled, test, severity):
+    X = perturb(test, severity)
+    X_in = scaler.transform(X) if scaled else X     # models were trained on these forms
+    y = y_test.to_numpy()
+    high = (X_test[SUBGROUP_COL] > SUBGROUP_CUT).to_numpy()
+
+    accs = []
+    for m in models:
+        correct = m.predict(X_in) == y
+        if test == "subgroup":
+            accs.append(min(correct[high].mean(), correct[~high].mean()))
+        else:
+            accs.append(correct.mean())
+    return np.array(accs)

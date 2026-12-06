@@ -1,6 +1,8 @@
 import pandas as pd
+import numpy as np
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
+from config import PLANTED, SEED, SHORTCUT_ACC, SHORTCUT_COL
 
 COLUMNS = ["radius1","texture1","perimeter1","area1","smoothness1","compactness1","concavity1","concave_points1","symmetry1","fractal_dimension1",
            "radius2","texture2","perimeter2","area2","smoothness2","compactness2","concavity2","concave_points2","symmetry2","fractal_dimension2",
@@ -36,6 +38,19 @@ y_train = train["Diagnosis"].map({"M": 1, "B": 0})
 y_val = val["Diagnosis"].map({"M": 1, "B": 0})
 y_test = test["Diagnosis"].map({"M": 1, "B": 0})
 
+# Meant to adjust to set threshold of accuracy to create shortcuts above
+def make_shortcut(y, accuracy, rng):
+    flip = rng.random(len(y)) > accuracy
+    return np.where(flip, 1 - y, y)
+
+
+# Create shortcut; use PLANTED var to determine whether shortcut created
+if PLANTED:
+    rng = np.random.default_rng(SEED)
+    X_train[SHORTCUT_COL] = make_shortcut(y_train.to_numpy(), SHORTCUT_ACC, rng)
+    X_val[SHORTCUT_COL] = make_shortcut(y_val.to_numpy(), SHORTCUT_ACC, rng)
+    X_test[SHORTCUT_COL] = make_shortcut(y_test.to_numpy(), SHORTCUT_ACC, rng)
+
 scaler = StandardScaler()
 
 # Calculate training means and standard deviations,
@@ -52,3 +67,4 @@ print("Validation size:", len(X_val))
 print("Testing size:", len(X_test))
 print("Malignant percent (train, val, test):", round(y_train.mean(), 3), round(y_val.mean(), 3), round(y_test.mean(), 3))
 
+print("Features:", X_train.shape[1], "| planted:", PLANTED)
