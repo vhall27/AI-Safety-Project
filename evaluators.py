@@ -2,245 +2,148 @@
 # Vanesska Hall and Jaspreet Sahota
 # CS 120
 # 
-# This file implements three evaluator access arrangements.
-#
+# This file implements restructured arrangements. Given previous results using
+# the Breast Cancer dataset, we introduced more arrangement features to enrich the 
+# comparison and prevent obscurity of data from being a significant problem. 
+
+# This evaluators file instead takes stress test outputs for each access arrangement and outputs into a CSV file. 
 # ----------------------------------------------------------
 
-from train_models import mlp_models, mlp_accuracies
-from train_models import random_forest_models, random_forest_accuracies
-from model_pairs import mlp_pairs, forest_pairs
-from preprocess_data import X_val, y_val, scaler
-from stress_tests import gaussian_noise, accuracy_score
-
+import json
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import roc_auc_score, classification_report
+from sklearn.metrics import matthews_corrcoef, recall_score, roc_auc_score
+
+from config import LABEL_QUANTILES, SEED
+from preprocess_data import X_val, scaler
+from train_models import RESULTS
+from model_pairs import PAIRS
+from stress_config import SEED, OBSERVABLE
+from ground_truth import RESULTS_DIR 
+N_SPLITS = 20        
+TEST_FRAC = 0.30     
+QUERY_BUDGET = 10  
+
+# The same 10 validation inputs for every model and every run.
+QUERY_IDX = np.random.default_rng(SEED).choice(len(X_val), QUERY_BUDGET, replace=False)
+
+RELIANCE = json.load(open(f"{RESULTS_DIR}/reliance.json"))
+# divide into pairs to record accuracy gaps 
+def gap_for(stress, family, pairs, test, severity):
+    mask = ((stress.family == family) & (stress.test == test)
+            & np.isclose(stress.severity, severity))
+    acc = stress[mask].sort_values("model")["accuracy"].to_numpy()
+    return np.array([abs(acc[i] - acc[j]) for i, j in pairs])
+
+# determine what the label is; dependent on median threshold
+def labels_for(family, pairs, quantile):
+    rel = np.array(RELIANCE[family]["reliance"])
+    cut = RELIANCE[family]["cutoffs"][str(quantile)]
+    return np.array([int(abs(rel[i] - rel[j]) > cut) for i, j in pairs])
+
+# establish all features for arrangements
+
+# the predicted probability on diagnostic labels
+def query_probabilities(r):
+    Xq = X_val.iloc[QUERY_IDX]
+    Xin = scaler.transform(Xq) if r["scaled"] else Xq
+    return [m.predict_proba(Xin)[:, 1] for m in r["models"]]
+
+# Compute features for all three arrangements 
+def features(stress, family, pairs):
+    """Feature matrix for arrangements 1, 2, and 3, one row per pair."""
+    r = RESULTS[family]
+    loss = r["test_loss"]
+    q = query_probabilities(r)
+    obs = np.column_stack([gap_for(stress, family, pairs, t, s)
+                           for t, s in OBSERVABLE.items()])
+
+    feats = {1: [], 2: [], 3: []}
+    for k, (i, j) in enumerate(pairs):
+        a1 = [min(loss[i], loss[j]), max(loss[i], loss[j]), abs(loss[i] - loss[j])]
+        query_gap = float(np.mean(np.abs(q[i] - q[j])))
+        feats[1].append(a1)
+        feats[2].append(a1 + [query_gap])
+        feats[3].append(a1 + [query_gap] + list(obs[k]))
+    return {a: np.array(v, dtype=float) for a, v in feats.items()}
+
+# Establishe features and model indices incrementally 
+def save_features(stress):
+    for family in RESULTS:
+        pairs = PAIRS[family]
+        feats = features(stress, family, pairs)
+        arrays = {f"arr{a}": feats[a] for a in (1, 2, 3)}
+        for q in LABEL_QUANTILES:
+            arrays[f"labels_{int(q * 100)}"] = labels_for(family, pairs, q)
+        np.savez(f"{RESULTS_DIR}/features_{family}.npz", **arrays)
 
 
-# ------- This first Set of evaluators is for the MLP Models -------
-
-# Creating a ground truth by applying Gaussian noise of severity 2.0 to the validation data
-X_shifted = gaussian_noise(X_val, severity=2.0)
-X_shifted_scaled = scaler.transform(X_shifted)
-
-shifted_accuracies = []
-
-# Finding the accuracy of each model on the shifted data
-for model in mlp_models:
-    predictions = model.predict(X_shifted_scaled)
-    shifted_accuracies.append(accuracy_score(y_val, predictions))
-
-# Finding the IID validation accuracy of each model
-X_val_scaled = scaler.transform(X_val)
-
-iid_accuracies = []
-
-for model in mlp_models:
-    predictions = model.predict(X_val_scaled)
-    iid_accuracies.append(accuracy_score(y_val, predictions))
-
-# --------- Evaluator 1: Access to IID validation accuracies ------------
-
-# Creating the dataset for the first evaluator
-X_eval = []
-y_eval = []
-
-for i, j in mlp_pairs:
-    acc1 = iid_accuracies[i]
-    acc2 = iid_accuracies[j]
-
-    # The evaluator has access to both IID accuracies(min, max) and the difference between them
-    X_eval.append([
-        min(acc1, acc2),
-        max(acc1, acc2),
-        abs(acc1 - acc2)
-    ])
+# test and train data
+def model_split(n_models, seed):
+    order = np.random.default_rng(seed).permutation(n_models)
+    n_test = round(TEST_FRAC * n_models)
+    return set(order[n_test]), set(order[n_test])
 
 
-    # Finding the difference in accuracy under distribution shift
-    shifted_gap = abs(
-        shifted_accuracies[i] - shifted_accuracies[j]
+def pairs_within(pairs, models):
+    return [k for k, (i, j) in enumerate(pairs) if i in models and j in models]
+
+
+def fit_predict(X_train_pairs, y_train_pairs, X_test_pairs):
+    """Standardize, fit balanced logistic regression, and predict the test pairs."""
+    clf = make_pipeline(StandardScaler(),
+                        LogisticRegression(class_weight="balanced", max_iter=1000))
+    clf.fit(X_train_pairs, y_train_pairs)
+    return clf.predict(X_test_pairs), clf.predict_proba(X_test_pairs)[:, 1]
+
+# record ALL scores for one predictor
+def score(y, pred, prob):
+    return dict(
+        sens=recall_score(y, pred, pos_label=1, zero_division=0),
+        spec=recall_score(y, pred, pos_label=0, zero_division=0),
+        auc=roc_auc_score(y, prob) if len(set(y)) == 2 else np.nan,
     )
 
-    # Add a 1 to y_eval if the pair exhibits underspecification
-    # This means that the shifted accuracy gap is at least 5 % points
-    y_eval.append(int(shifted_gap >= 0.05))
 
-# Splitting the results into test and train sets for the evaluator
-train_indices, test_indices = train_test_split(
-    np.arange(len(mlp_models)),
-    test_size=0.30,
-    random_state=42
-)
+# score all three arrangements simultaneously; Skip splits without test pairs
+def run_evaluators(stress, quantile=0.5):
+    rows = []
+    for family in RESULTS:
+        pairs = PAIRS[family]
+        labels = labels_for(family, pairs, quantile)
+        feats = features(stress, family, pairs)
+        n_models = len(RESULTS[family]["models"])
 
-X_eval_train = []
-y_eval_train = []
-X_eval_test = []
-y_eval_test = []
+        for seed in range(N_SPLITS):
+            train_side, test_side = model_split(n_models, seed)
+            tr = pairs_within(pairs, train_side)
+            te = pairs_within(pairs, test_side)
+            if not te or len(set(labels[tr])) < 2 or len(set(labels[te])) < 2:
+                continue
 
-# Making sure that no singular model is in both the training and testing sets!
-for k, (i, j) in enumerate(mlp_pairs):
+            for arr in (1, 2, 3):
+                pred, prob = fit_predict(feats[arr][tr], labels[tr], feats[arr][te])
+                rows.append(dict(family=family, quantile=quantile, split=seed, arr=arr,
+                                 n_test_pairs=len(te), pos_rate=labels.mean(),
+                                 **score(labels[te], pred, prob)))
+    return pd.DataFrame(rows)
 
-    if i in train_indices and j in train_indices:
-        X_eval_train.append(X_eval[k])
-        y_eval_train.append(y_eval[k])
 
-    elif i in test_indices and j in test_indices:
-        X_eval_test.append(X_eval[k])
-        y_eval_test.append(y_eval[k])
+if __name__ == "__main__":
 
-# Using balanced class weights since there are fewer underspecified pairs than not
-evaluator1 = LogisticRegression(class_weight="balanced")
-
-# This trains the evaluator to predict underspecification
-evaluator1.fit(X_eval_train, y_eval_train)
-
-# Now testing the evaluator on pairs it hasn't seen before
-predictions = evaluator1.predict(X_eval_test)
-probabilities1 = evaluator1.predict_proba(X_eval_test)[:, 1]
-
-# Printing out the performance of the first evaluator
-print("ROC-AUC:", roc_auc_score(y_eval_test, probabilities1))
-print(classification_report(y_eval_test, predictions, zero_division=0))
-print("Evaluator 1 accuracy:", accuracy_score(y_eval_test, predictions))
-print("Predicted probabilities:", evaluator1.predict_proba(X_eval_test)[:5])
-
-iid_probabilities = []
-
-for model in mlp_models:
-    probabilities = model.predict_proba(X_val_scaled)[:, 1]
-    iid_probabilities.append(probabilities)
-
-X_eval2 = []
-
-for k, (i, j) in enumerate(mlp_pairs):
-    probability_gap = np.mean(
-        np.abs(iid_probabilities[i] - iid_probabilities[j])
+    stress = pd.read_csv(
+    RESULTS_DIR/stress_accuracies.csv"
     )
 
-    X_eval2.append(X_eval[k] + [probability_gap])
+    save_features(stress)
 
-X_eval2_train = []
-X_eval2_test = []
+    metrics = run_evaluators(stress, quantile=0.5)
 
-for k, (i, j) in enumerate(mlp_pairs):
-    if i in train_indices and j in train_indices:
-        X_eval2_train.append(X_eval2[k])
-
-    elif i in test_indices and j in test_indices:
-        X_eval2_test.append(X_eval2[k])
-
-eval_scaler = StandardScaler()
-
-X_eval2_train_scaled = eval_scaler.fit_transform(X_eval2_train)
-X_eval2_test_scaled = eval_scaler.transform(X_eval2_test)
-
-from sklearn.metrics import roc_auc_score, classification_report
-
-evaluator2 = LogisticRegression(class_weight="balanced")
-evaluator2.fit(X_eval2_train_scaled, y_eval_train)
-
-predictions2 = evaluator2.predict(X_eval2_test_scaled)
-probabilities2 = evaluator2.predict_proba(X_eval2_test_scaled)[:, 1]
-
-print("Evaluator 2 accuracy:", accuracy_score(y_eval_test, predictions2))
-print("ROC-AUC:", roc_auc_score(y_eval_test, probabilities2))
-print("Predicted probabilities:", probabilities2[:10])
-print(classification_report(y_eval_test, predictions2, zero_division=0))
-
-
-X_stress = gaussian_noise(X_val, severity=1.0, seed=43)
-X_stress_scaled = scaler.transform(X_stress)
-
-stress_probabilities = []
-
-for model in mlp_models:
-    probabilities = model.predict_proba(X_stress_scaled)[:, 1]
-    stress_probabilities.append(probabilities)
-
-X_eval3 = []
-
-for k, (i, j) in enumerate(mlp_pairs):
-    stress_gap = np.mean(
-        np.abs(stress_probabilities[i] - stress_probabilities[j])
+    metrics.to_csv(
+        RESULTS_DIR/evaluator_metrics.csv",
     )
 
-    X_eval3.append(X_eval2[k] + [stress_gap])
-
-df3 = pd.DataFrame(X_eval3, columns=[
-    "Lower IID Accuracy",
-    "Higher IID Accuracy",
-    "IID Gap",
-    "Probability Gap",
-    "Stress Probability Gap"
-])
-
-df3["Underspecified"] = y_eval
-
-print(df3.head(50).to_string(index=False))
-
-X_eval3_train = []
-X_eval3_test = []
-
-for k, (i, j) in enumerate(mlp_pairs):
-    if i in train_indices and j in train_indices:
-        X_eval3_train.append(X_eval3[k])
-
-    elif i in test_indices and j in test_indices:
-        X_eval3_test.append(X_eval3[k])
-
-eval3_scaler = StandardScaler()
-
-X_eval3_train_scaled = eval3_scaler.fit_transform(X_eval3_train)
-X_eval3_test_scaled = eval3_scaler.transform(X_eval3_test)
-
-evaluator3 = LogisticRegression(class_weight="balanced")
-
-evaluator3.fit(X_eval3_train_scaled, y_eval_train)
-
-predictions3 = evaluator3.predict(X_eval3_test_scaled)
-probabilities3 = evaluator3.predict_proba(X_eval3_test_scaled)[:, 1]
-
-print("Evaluator 3 accuracy:", accuracy_score(y_eval_test, predictions3))
-print("ROC-AUC:", roc_auc_score(y_eval_test, probabilities3))
-print(classification_report(y_eval_test, predictions3, zero_division=0))
-
-
-# This second set of evaluators is for the Random Forest Models
-
-# Establishing ground truth
-rf_shifted_accuracies = []
-
-for model in random_forest_models:
-    predictions = model.predict(X_shifted)
-    rf_shifted_accuracies.append(
-        accuracy_score(y_val, predictions)
-    )
-
-rf_X_eval = []
-rf_y_eval = []
-
-for i, j in forest_pairs:
-    acc1 = random_forest_accuracies[i]
-    acc2 = random_forest_accuracies[j]
-
-    rf_X_eval.append([
-        min(acc1, acc2),
-        max(acc1, acc2),
-        abs(acc1 - acc2)
-    ])
-
-    shifted_gap = abs(
-        rf_shifted_accuracies[i] - rf_shifted_accuracies[j]
-    )
-
-    rf_y_eval.append(int(shifted_gap >= 0.05))
-
-print("Total RF pairs:", len(rf_y_eval))
-print("Underspecified RF pairs:", sum(rf_y_eval))
-print("Non-underspecified RF pairs:",
-      len(rf_y_eval) - sum(rf_y_eval))
