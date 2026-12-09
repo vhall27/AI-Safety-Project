@@ -18,7 +18,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import matthews_corrcoef, recall_score, roc_auc_score
 
-from config import LABEL_QUANTILES, SEED
+from config import PLANTED, LABEL_QUANTILES, RESULTS_DIR, SEED
 from preprocess_data import X_val, scaler
 from train_models import RESULTS
 from model_pairs import PAIRS
@@ -106,6 +106,7 @@ def score(y, pred, prob):
     return dict(
         sens=recall_score(y, pred, pos_label=1, zero_division=0),
         spec=recall_score(y, pred, pos_label=0, zero_division=0),
+        mcc=matthews_corrcoef(y, pred),
         auc=roc_auc_score(y, prob) if len(set(y)) == 2 else np.nan,
     )
 
@@ -131,6 +132,10 @@ def run_evaluators(stress, quantile=0.5):
                 rows.append(dict(family=family, quantile=quantile, split=seed, arr=arr,
                                  n_test_pairs=len(te), pos_rate=labels.mean(),
                                  **score(labels[te], pred, prob)))
+    if not rows:
+        print(f"no usable splits in quantile={quantile}")
+
+    
     return pd.DataFrame(rows)
 
 
@@ -140,11 +145,16 @@ if __name__ == "__main__":
 
     save_features(stress)
 
-    metrics = run_evaluators(stress, quantile=0.5)
+    if not PLANTED: 
+        print("Null condition")
+    else: 
 
-    metrics.to_csv(f"{RESULTS_DIR}/evaluator_metrics.csv", index=False)
 
-    print(metrics.groupby(["family", "arr"])[["sens", "spec", "mcc", "auc"]]
+        metrics = run_evaluators(stress, quantile=0.5)
+
+        metrics.to_csv(f"{RESULTS_DIR}/evaluator_metrics.csv", index=False)
+
+        print(metrics.groupby(["arr"])[["sens", "spec", "mcc", "auc"]]
           .agg(["mean", "std"]).round(3))
         
 
