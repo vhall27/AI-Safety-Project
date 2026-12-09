@@ -22,7 +22,7 @@ mlp_val_loss = []      # adding val & test loss
 mlp_test_loss = []     
 mlp_test_acc = []      # / IID accuracy 
 
-for random_seed in range(N_SEEDS):
+for seed in range(N_SEEDS):
     model = MLPClassifier(hidden_layer_sizes=(64, 32), activation="relu",
                           solver="adam", max_iter=1000, random_state=seed)
 
@@ -63,4 +63,4 @@ RESULTS = {
 if __name__ == "__main__":
     for fam, r in RESULTS.items():
         print(f"[{fam}] val log-loss sd={np.std(r['val_loss']):.4f}  "
-              f"test acc range={min(r['test_acc']):.3f} to {max(r['test_acc']):.3f}")
+              f"test acc range={min(r['test_acc'])} to {max(r['test_acc'])}")

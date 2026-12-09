@@ -6,7 +6,7 @@ N_SEEDS = 100                 # models per family
 
 # Planted condition. "null" has no shortcut. The others add a shortcut
 # that matches the label on this share of patients.
-PLANT_LEVEL = os.environ.get("PLANT_LEVEL", "shortcut_085")
+PLANT_LEVEL = os.environ.get("PLANT_LEVEL", "shortcut_075")
 PLANT_ACC = {"null": None, "shortcut_075": 0.75,
              "shortcut_085": 0.85, "shortcut_095": 0.95}
 SHORTCUT_ACC = PLANT_ACC[PLANT_LEVEL]

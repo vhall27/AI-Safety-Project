@@ -9,6 +9,8 @@ if __name__ == "__main__":
 
     metrics = pd.concat([run_evaluators(stress, quantile=q) for q in LABEL_QUANTILES],
                         ignore_index=True)
+    print("metrics shape:", metrics.shape)
+    print("metrics columns:", metrics.columns.tolist())
     metrics.to_csv(f"{RESULTS_DIR}/sensitivity_metrics.csv", index=False)
 
     summary = (metrics.groupby(["family", "quantile", "arr"])

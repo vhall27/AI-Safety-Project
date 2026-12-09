@@ -86,7 +86,8 @@ def save_features(stress):
 def model_split(n_models, seed):
     order = np.random.default_rng(seed).permutation(n_models)
     n_test = round(TEST_FRAC * n_models)
-    return set(order[n_test]), set(order[n_test])
+    # add colons - ensure array is slices, not just two indices;
+    return set(order[n_test:]), set(order[:n_test])
 
 
 def pairs_within(pairs, models):
@@ -134,16 +135,16 @@ def run_evaluators(stress, quantile=0.5):
 
 
 if __name__ == "__main__":
-
-    stress = pd.read_csv(
-    RESULTS_DIR/stress_accuracies.csv"
-    )
+    # fix file path 
+    stress = pd.read_csv(f"{RESULTS_DIR}/stress_accuracies.csv")
 
     save_features(stress)
 
     metrics = run_evaluators(stress, quantile=0.5)
 
-    metrics.to_csv(
-        RESULTS_DIR/evaluator_metrics.csv",
-    )
+    metrics.to_csv(f"{RESULTS_DIR}/evaluator_metrics.csv", index=False)
+
+    print(metrics.groupby(["family", "arr"])[["sens", "spec", "mcc", "auc"]]
+          .agg(["mean", "std"]).round(3))
+        
 
